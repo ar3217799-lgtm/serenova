@@ -777,7 +777,7 @@ const {
 
 /* ══ アップデート設定 ════════════════════════════════════════════════════════ */
 // ↓↓↓ デプロイ時にバージョンを更新し、GitHub Pages の URL を設定してください ↓↓↓
-const APP_VERSION = '2.19.0';
+const APP_VERSION = '2.20.0';
 const UPDATE_CHECK_URL = 'https://ar3217799-lgtm.github.io/serenova/version.json';
 const UPDATE_ORIGIN = 'https://ar3217799-lgtm.github.io';
 // ↑↑↑ 設定箇所ここまで ↑↑↑
@@ -1584,6 +1584,8 @@ const hasUnsent = () => __syncLog.length > 0;
 // 「その時点の最新の当日入力」から作る操作の直前に呼ぶ。通信できなければ
 // 手元のデータのまま続ける。
 let __refreshFromServer = () => Promise.resolve();
+// この画面に出ている最新のデータ（親機のデータ＋このPCの未送信の入力）を返す（App が登録する）
+let __getCurrentData = () => null;
 function waitForPendingSaves(timeoutMs = 8000) {
   return new Promise(resolve => {
     const start = Date.now();
@@ -4707,6 +4709,126 @@ function UserManagement({
     data: data,
     setData: setData
   }));
+}
+
+/* ══ データの引っ越し ══════════════════════════════════════════════════════════
+   全データを1つのファイルに保存し、別のPCの SmartSync で読み込む。親機を別のPCに
+   変える時に、親機のフォルダ（data.json）を探してコピーしなくても済むようにする。
+   ファイルはこの画面を開いているPCの「ダウンロード」フォルダに保存される。 */
+const TRANSFER_KIND = 'SmartSync-全データ';
+const countSummary = d => ({
+  利用者: (d.users || []).length,
+  連絡ノート: (d.contactNotes || []).length,
+  カルテ: (d.karteRecords || []).length,
+  当日入力: (d.dailyAttendance || []).length
+});
+const summaryText = c => Object.entries(c).map(([k, v]) => `${k} ${v}件`).join('・');
+function DataMigration({
+  data,
+  setData
+}) {
+  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [lastSaved, setLastSaved] = useState('');
+  const exportAll = async () => {
+    setBusy(true);
+    // 他のPCの最新の入力も含めるため、親機から取り込み直してから保存する
+    await __refreshFromServer();
+    const current = __getCurrentData() || data;
+    const now = new Date();
+    const stamp = `${toLocalDateStr(now).replace(/-/g, '')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+    const name = `SmartSync_全データ_${stamp}.json`;
+    const payload = {
+      kind: TRANSFER_KIND,
+      exportedAt: now.toISOString(),
+      appVersion: APP_VERSION,
+      data: current
+    };
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json'
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 1000);
+    setLastSaved(`${name}（${summaryText(countSummary(current))}）`);
+    setBusy(false);
+    showToast('全データをファイルに保存しました（ダウンロード フォルダ）', 'ok');
+  };
+  const importFile = async e => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    let obj;
+    try {
+      obj = JSON.parse(await file.text());
+    } catch {
+      alert('このファイルは読み込めません。「全データをファイルに保存」で作ったファイルを選んでください。');
+      return;
+    }
+    // 引っ越し用ファイル・親機の data.json（{rev, data}）・データそのもの、のどれでも受け付ける
+    const raw = obj && obj.kind === TRANSFER_KIND ? obj.data : obj && obj.data && obj.rev !== undefined ? obj.data : obj;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.users) && !Array.isArray(raw.contactNotes)) {
+      alert('このファイルには SmartSync のデータが入っていません。');
+      return;
+    }
+    const incoming = normalizeData(JSON.parse(JSON.stringify(raw)));
+    const cur = __getCurrentData() || data;
+    const inC = countSummary(incoming);
+    const curC = countSummary(cur);
+    const curEmpty = Object.values(curC).every(v => v === 0);
+    const msg = `このファイルのデータを読み込みます。\n\n` + `ファイル：${summaryText(inC)}\n` + (obj.exportedAt ? `（保存日時 ${new Date(obj.exportedAt).toLocaleString('ja-JP')}）\n` : '') + `\n現在のデータ：${summaryText(curC)}\n\n` + (curEmpty ? '' : '※ 現在のデータはすべて、ファイルの内容に置き換わります。\n\n') + 'よろしいですか？';
+    if (!window.confirm(msg)) return;
+    setData(() => incoming);
+    showToast(`データを読み込みました（${summaryText(inC)}）`, 'ok');
+  };
+  const box = {
+    background: 'var(--bg2)',
+    border: '1px solid var(--border)',
+    borderRadius: 10,
+    padding: 16,
+    marginBottom: 16,
+    lineHeight: 1.8,
+    fontSize: 13
+  };
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "page-title"
+  }, /*#__PURE__*/React.createElement("span", null, "📦"), "データの引っ越し"), /*#__PURE__*/React.createElement("div", {
+    style: box
+  }, /*#__PURE__*/React.createElement("b", null, "① 全データをファイルに保存"), /*#__PURE__*/React.createElement("div", null, "利用者・連絡ノート・カルテなど、すべてのデータを1つのファイルにします。ファイルは、この画面を開いているパソコンの「ダウンロード」フォルダに保存されます。"), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-gold",
+    style: {
+      marginTop: 10
+    },
+    disabled: busy,
+    onClick: exportAll
+  }, busy ? '保存中…' : '💾 全データをファイルに保存'), lastSaved && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 8,
+      color: 'var(--text2)'
+    }
+  }, "保存しました：", lastSaved)), /*#__PURE__*/React.createElement("div", {
+    style: box
+  }, /*#__PURE__*/React.createElement("b", null, "② ファイルからデータを読み込む"), /*#__PURE__*/React.createElement("div", null, "①で保存したファイルを選ぶと、その内容がこの SmartSync のデータになります（今のデータは置き換わります）。新しいパソコンで SmartSync を使い始める時に使います。"), /*#__PURE__*/React.createElement("input", {
+    ref: fileRef,
+    type: "file",
+    accept: ".json,application/json",
+    style: {
+      display: 'none'
+    },
+    onChange: importFile
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-ghost",
+    style: {
+      marginTop: 10
+    },
+    onClick: () => fileRef.current && fileRef.current.click()
+  }, "📂 ファイルを選んで読み込む")));
 }
 
 /* 消えた記録の復元：親機の保管庫（history_records.jsonl）にある、削除された・
@@ -7968,6 +8090,12 @@ function App() {
   }, [adoptServer, refreshUnsent, reportIssue, tryReRegister]);
 
   useEffect(() => {
+    __getCurrentData = () => dataRef.current;
+    return () => {
+      __getCurrentData = () => null;
+    };
+  }, []);
+  useEffect(() => {
     __refreshFromServer = async () => {
       if (!hasRawSync() || syncRunning.current) return;
       try {
@@ -8385,6 +8513,10 @@ function App() {
     id: 'templates',
     icon: '✏️',
     label: '定型文設定'
+  }, {
+    id: 'transfer',
+    icon: '📦',
+    label: 'データの引っ越し'
   }, ...(isHostMachine() ? [{
     id: 'devices',
     icon: '🖥️',
@@ -8481,7 +8613,10 @@ function App() {
   }), dispView === 'templates' && /*#__PURE__*/React.createElement(TemplatesSettings, {
     data: data,
     setData: setData
-  }), dispView === 'devices' && /*#__PURE__*/React.createElement(DeviceManagement, null)), /*#__PURE__*/React.createElement(Toaster, {
+  }), dispView === 'devices' && /*#__PURE__*/React.createElement(DeviceManagement, null), dispView === 'transfer' && /*#__PURE__*/React.createElement(DataMigration, {
+    data: data,
+    setData: setData
+  })), /*#__PURE__*/React.createElement(Toaster, {
     toasts: toasts,
     remove: removeToast
   }), /*#__PURE__*/React.createElement(UpdateBanner, {
