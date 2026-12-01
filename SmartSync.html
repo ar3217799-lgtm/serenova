@@ -777,7 +777,7 @@ const {
 
 /* ══ アップデート設定 ════════════════════════════════════════════════════════ */
 // ↓↓↓ デプロイ時にバージョンを更新し、GitHub Pages の URL を設定してください ↓↓↓
-const APP_VERSION = '2.20.0';
+const APP_VERSION = '2.20.1';
 const UPDATE_CHECK_URL = 'https://ar3217799-lgtm.github.io/serenova/version.json';
 const UPDATE_ORIGIN = 'https://ar3217799-lgtm.github.io';
 // ↑↑↑ 設定箇所ここまで ↑↑↑
@@ -1023,7 +1023,7 @@ function KanaCell({user, setData}) {
 const sortByKana = arr => [...arr].sort((a, b) => {
   const ka = a.kana || a.name;
   const kb = b.kana || b.name;
-  return ka.localeCompare(kb, 'ja');
+  return jaCompare(ka, kb);
 });
 
 /* ── 月の第N週を返す（利用頻度判定用） ── */
@@ -1602,6 +1602,11 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 // 変換するため、日本時間（UTC+9）では日付が1日ずれる（例: 0時〜9時台に
 // today() を呼ぶと前日の日付になる、入院日をこの形式で丸めると1日前に
 // なる、等）。ローカルの年月日をそのまま文字列にすることでこれを避ける。
+// 五十音順の比較。localeCompare(x, 'ja') は呼ぶたびに日本語の照合規則を用意し直すため、
+// 1年分のカルテ（数千件）の並び替えで画面の表示が目に見えて遅くなっていた。
+// 照合器を1つだけ作って使い回す。
+const __jaCollator = new Intl.Collator('ja');
+const jaCompare = (a, b) => __jaCollator.compare(a || '', b || '');
 const toLocalDateStr = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const today = () => toLocalDateStr(new Date());
 const fmtDate = d => d ? d.replace(/-/g, '/') : '';
@@ -1900,7 +1905,7 @@ const exportKarteXlsx = (karteRecords, targetUsers) => {
     return;
   }
   const wb = XLSX.utils.book_new();
-  const users = targetUsers && targetUsers.length ? [...targetUsers].sort((a, b) => kanaFor(a).localeCompare(kanaFor(b), 'ja')) : [...new Set(karteRecords.map(r => r.userName))].sort((a, b) => kanaFor(a).localeCompare(kanaFor(b), 'ja'));
+  const users = targetUsers && targetUsers.length ? [...targetUsers].sort((a, b) => jaCompare(kanaFor(a), kanaFor(b))) : [...new Set(karteRecords.map(r => r.userName))].sort((a, b) => jaCompare(kanaFor(a), kanaFor(b)));
   const hdrs = ['実施日', '曜日', '入浴有無', '入浴方法', '排泄援助', 'リハビリ区分', 'リハ時間帯', 'レク', 'サービス内容', '介護コメント', 'リハコメント'];
   users.forEach(uName => {
     const recs = karteRecords.filter(r => r.userName === uName).sort((a, b) => a.date.localeCompare(b.date));
@@ -1970,7 +1975,7 @@ const exportRehabScheduleXlsx = (karteRecords, startDate, endDate) => {
     alert('指定期間内にリハビリ実施記録がありません。');
     return;
   }
-  const sorted = [...filtered].sort((a, b) => a.date.localeCompare(b.date) || (a.rehabTime || '').localeCompare(b.rehabTime || '') || kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+  const sorted = [...filtered].sort((a, b) => a.date.localeCompare(b.date) || (a.rehabTime || '').localeCompare(b.rehabTime || '') || jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
   const wb = XLSX.utils.book_new();
   const hdrs = ['実施日', '曜日', '時間帯', 'リハビリ区分', '利用者名'];
   const wsData = [hdrs, ...sorted.map(r => [fmtDate(r.date), r.dayOfWeek || getDOW(r.date), r.rehabTime || '—', r.rehabCategory, r.userName])];
@@ -2003,7 +2008,7 @@ const exportBulkContactNotes = (allNotes, month) => {
     return;
   }
   const wb = XLSX.utils.book_new();
-  const users = [...new Set(target.map(n => n.userName))].sort((a, b) => kanaFor(a).localeCompare(kanaFor(b), 'ja'));
+  const users = [...new Set(target.map(n => n.userName))].sort((a, b) => jaCompare(kanaFor(a), kanaFor(b)));
   users.forEach(uName => {
     const notes = target.filter(n => n.userName === uName).sort((a, b) => (a.targetDate || '').localeCompare(b.targetDate || ''));
     const wsData = [['ご利用予定変更記録', '', ''], ['', '', ''], [`利用者氏名：${uName} 様`, '', `作成日：${fmtDate(today())}`], ['上記の方について、下記の通りご連絡申し上げます。', '', ''], ['', '', ''], ['対象日付', '種別', '内容詳細'], ...notes.map(n => [fmtDate(n.targetDate), n.category || '', n.details || ''])];
@@ -4322,7 +4327,7 @@ function DayMasterTab({
   // 利用中止ユーザーはマスタ表から非表示（データは保持）
   const userMap = Object.fromEntries(data.users.map(u => [u.name, u]));
   // [entry, realIndex] のペアで保持し、表示番号と実インデックスを分離
-  const visibleEntries = entries.map((e, i) => [e, i]).filter(([e]) => !userMap[e.userName]?.discontinued).sort(([a], [b]) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+  const visibleEntries = entries.map((e, i) => [e, i]).filter(([e]) => !userMap[e.userName]?.discontinued).sort(([a], [b]) => jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
   const [showPanel, setShowPanel] = useState(false);
   const [selected, setSelected] = useState(new Set());
   const toggleUser = name => setSelected(prev => {
@@ -5354,6 +5359,11 @@ function ContactNotes({
   const [fMonth, setFMonth] = useState('');
   const [reportUser, setReport] = useState(null);
   const [showRestore, setShowRestore] = useState(false);
+  // 1年分（千件以上）を一度に表示すると画面の切り替えが遅くなるため、新しい順に
+  // 一定件数だけ表示し「さらに表示」で増やす。絞り込みを変えたら戻す。
+  const NOTE_PAGE = 150;
+  const [showN, setShowN] = useState(NOTE_PAGE);
+  useEffect(() => setShowN(NOTE_PAGE), [fUser, fCat, fMonth]);
   const saveNote = f => {
     if (editNote) {
       setData(p => ({
@@ -5482,7 +5492,7 @@ function ContactNotes({
     colSpan: 8
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty"
-  }, "記録がありません"))), filtered.map(n => {
+  }, "記録がありません"))), filtered.slice(0, showN).map(n => {
     const hasErr = errNoteIds.has(n.id);
     return /*#__PURE__*/React.createElement("tr", {
       key: n.id,
@@ -5552,7 +5562,22 @@ function ContactNotes({
         }));
       }
     }, "削除"))));
-  }))))), reportUser && /*#__PURE__*/React.createElement(ChangeRecordModal, {
+  }), filtered.length > showN && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: 8,
+    style: {
+      textAlign: 'center',
+      padding: 12
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: 'var(--text2)',
+      marginRight: 10
+    }
+  }, filtered.length, "件中 ", showN, "件を表示（利用者・月で絞り込むと探しやすくなります）"), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setShowN(c => c + NOTE_PAGE * 2)
+  }, "さらに表示"))))))), reportUser && /*#__PURE__*/React.createElement(ChangeRecordModal, {
     userName: reportUser,
     notes: reportNotes,
     onClose: () => setReport(null)
@@ -5618,7 +5643,7 @@ function DailyAttendance({
     const newEntries = filtered.map(dm => ({
       userName: dm.userName,
       substituteDay: null
-    })).sort((a, b) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+    })).sort((a, b) => jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
     setAtt(() => ({
       date,
       entries: newEntries
@@ -5646,7 +5671,7 @@ function DailyAttendance({
         entries: [...entries, {
           userName: newUser,
           substituteDay: newSub || null
-        }].sort((x, y) => kanaFor(x.userName).localeCompare(kanaFor(y.userName), 'ja'))
+        }].sort((x, y) => jaCompare(kanaFor(x.userName), kanaFor(y.userName)))
       };
     });
     setNU('');
@@ -5713,7 +5738,7 @@ function DailyAttendance({
         date,
         dayOfWeek: dow,
         count: entries.length,
-        users: entries.map(e => e.userName).sort((a, b) => kanaFor(a).localeCompare(kanaFor(b), 'ja'))
+        users: entries.map(e => e.userName).sort((a, b) => jaCompare(kanaFor(a), kanaFor(b)))
       };
       return {
         ...p,
@@ -5814,7 +5839,7 @@ function DailyAttendance({
       return sw.includes(weekNum);
     });
     const skip = active.filter(dm => !today.includes(dm));
-    const sortUN = arr => [...arr].sort((a, b) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+    const sortUN = arr => [...arr].sort((a, b) => jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
     return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", null, "本日対象（第", weekNum, "週）：", sortUN(today).map(u => u.userName).join('　') || 'なし'), skip.length > 0 && /*#__PURE__*/React.createElement("span", {
       style: {
         marginLeft: 10,
@@ -6181,8 +6206,8 @@ function RehabSchedule({
     showToast(`${target.length}件のカルテに時間帯を割り振りました`, 'ok');
   };
   const assignedUsers = new Set(schedule.flatMap(s => s.users));
-  const unassignedUsers = [...dayUsers].filter(u => u.rehabCategory && !assignedUsers.has(u.userName)).sort((a, b) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
-  const noRehabUsers = [...dayUsers].filter(u => !u.rehabCategory).sort((a, b) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+  const unassignedUsers = [...dayUsers].filter(u => u.rehabCategory && !assignedUsers.has(u.userName)).sort((a, b) => jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
+  const noRehabUsers = [...dayUsers].filter(u => !u.rehabCategory).sort((a, b) => jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "page-title",
     style: {
@@ -6423,7 +6448,7 @@ function RehabSchedule({
     onChange: e => addUser(idx, e.target.value)
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
-  }, "＋ 追加"), [...dayUsers].filter(u => !slot.users.includes(u.userName)).sort((a, b) => kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja')).map(u => /*#__PURE__*/React.createElement("option", {
+  }, "＋ 追加"), [...dayUsers].filter(u => !slot.users.includes(u.userName)).sort((a, b) => jaCompare(kanaFor(a.userName), kanaFor(b.userName))).map(u => /*#__PURE__*/React.createElement("option", {
     key: u.userName,
     value: u.userName
   }, u.userName))) : /*#__PURE__*/React.createElement("span", {
@@ -6730,6 +6755,11 @@ function Karte({
   const [fDate, setFDate] = useState('');
   const [editRecord, setEditRecord] = useState(null); // 編集中のレコード（null=非表示）
   const [printUser, setPrintUser] = useState(null);
+  // 1年分のカルテ（数千件）を一度に表示すると画面の切り替えに数秒かかるため、
+  // 新しい順に一定件数だけ表示し、「さらに表示」で増やす。絞り込みを変えたら戻す。
+  const KARTE_PAGE = 150;
+  const [showN, setShowN] = useState(KARTE_PAGE);
+  useEffect(() => setShowN(KARTE_PAGE), [fUser, fMonth, fDate]);
   const records = data.karteRecords || [];
 
   // アラートから「カルテを修正」で飛んできた場合: 自動的に対象レコードを開く
@@ -6757,7 +6787,7 @@ function Karte({
     setFMonth(m);
     setFDate('');
   };
-  const filtered = records.filter(r => !fUser || r.userName === fUser).filter(r => fDate ? r.date === fDate : !fMonth || r.date.startsWith(fMonth)).sort((a, b) => b.date.localeCompare(a.date) || kanaFor(a.userName).localeCompare(kanaFor(b.userName), 'ja'));
+  const filtered = records.filter(r => !fUser || r.userName === fUser).filter(r => fDate ? r.date === fDate : !fMonth || r.date.startsWith(fMonth)).sort((a, b) => b.date.localeCompare(a.date) || jaCompare(kanaFor(a.userName), kanaFor(b.userName)));
   const saveEdit = (id, vals) => {
     setData(p => {
       const karte = p.karteRecords.find(r => r.id === id);
@@ -6802,7 +6832,15 @@ function Karte({
     const recs = data.karteRecords || [];
     return all.filter(i => i.fix === 'karte' || i.fixType === 'remove_attendance' && i.userName && i.date && recs.some(k => k.userName === i.userName && k.date === i.date));
   }, [data]);
-  const getRecordIssue = r => karteIssues.find(i => i.userName === r.userName && i.date === r.date);
+  const issueByKey = useMemo(() => {
+    const m = new Map();
+    karteIssues.forEach(i => {
+      const k = `${i.userName}\u0000${i.date}`;
+      if (!m.has(k)) m.set(k, i);
+    });
+    return m;
+  }, [karteIssues]);
+  const getRecordIssue = r => issueByKey.get(`${r.userName}\u0000${r.date}`);
   const quickDelKarte = (userName, date) => {
     if (!window.confirm(`${userName} さん（${fmtDate(date)}）のカルテと当日入力を削除しますか？`)) return;
     setData(p => ({
@@ -7087,7 +7125,7 @@ function Karte({
     colSpan: 12
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty"
-  }, "条件に一致する記録がありません"))), filtered.map(r => {
+  }, "条件に一致する記録がありません"))), filtered.slice(0, showN).map(r => {
     const iss = getRecordIssue(r);
     return /*#__PURE__*/React.createElement("tr", {
       key: r.id,
@@ -7242,7 +7280,22 @@ function Karte({
         if (window.confirm(`${r.userName} さん（${fmtDate(r.date)}）のカルテを削除しますか？`)) delRecord(r.id);
       }
     }, "削除"))));
-  }))))), editRecord && /*#__PURE__*/React.createElement(KarteEditModal, {
+  }), filtered.length > showN && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: 12,
+    style: {
+      textAlign: 'center',
+      padding: 12
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: 'var(--text2)',
+      marginRight: 10
+    }
+  }, filtered.length, "件中 ", showN, "件を表示（利用者・月で絞り込むと探しやすくなります）"), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setShowN(n => n + KARTE_PAGE * 2)
+  }, "さらに表示"))))))), editRecord && /*#__PURE__*/React.createElement(KarteEditModal, {
     record: editRecord,
     onSave: vals => saveEdit(editRecord.id, vals),
     onClose: () => setEditRecord(null)

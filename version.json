@@ -1,7 +1,7 @@
 {
-  "version": "2.20.0",
+  "version": "2.20.1",
   "fileUrl": "https://ar3217799-lgtm.github.io/serenova/SmartSync.html",
-  "sha256": "a190170ebb426c109ca8278c3b8daf45a7daf4453e37a8e879f4c6373e3641ad",
-  "releaseNote": "メニューに「📦 データの引っ越し」を追加。全データを1つのファイルに保存し、別のパソコンの SmartSync で読み込めます（親機を別のパソコンに変える時に使います）。",
-  "releaseDate": "2026-11-30"
+  "sha256": "4ae3cb69eddfec85d18672cf904a92d153ebaecbb7a0d7aac0bdc023f1ee18b9",
+  "releaseNote": "動作を軽くしました。カルテと連絡ノートの一覧は新しい順に150件ずつ表示し（「さらに表示」で増やせます）、五十音順の並び替えを高速化。1年分のデータで画面の切り替えにかかる時間が約8分の1になります。",
+  "releaseDate": "2026-12-01"
 }
