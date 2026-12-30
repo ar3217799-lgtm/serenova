@@ -777,7 +777,7 @@ const {
 
 /* ══ アップデート設定 ════════════════════════════════════════════════════════ */
 // ↓↓↓ デプロイ時にバージョンを更新し、GitHub Pages の URL を設定してください ↓↓↓
-const APP_VERSION = '2.21.0';
+const APP_VERSION = '2.21.1';
 const UPDATE_CHECK_URL = 'https://ar3217799-lgtm.github.io/serenova/version.json';
 const UPDATE_ORIGIN = 'https://ar3217799-lgtm.github.io';
 // ↑↑↑ 設定箇所ここまで ↑↑↑
@@ -2201,11 +2201,24 @@ function checkContradictions(data) {
         曜日を変更した利用者は、変更日より前の来所を「利用日変更履歴」に
         記録された当時の曜日で判定する（現在の曜日マスタだけで判定すると、
         変更前の正しい来所が誤って矛盾として検出されてしまうため）。 */
+  // 利用者一覧に無い名前（以前の版で名前を直したときに旧名のまま残った当日入力など）は、
+  // 曜日マスタにも当然いないため、日付ごとに「未登録」と出てしまっていた。しかもその
+  // 警告の修正ボタンは当日入力を削除するもので、押すと本当の来所記録が消える。
+  // 名前ごとに1件の「引き継ぎ」の確認へまとめる。
+  const orphanAtt = {};
   data.dailyAttendance.forEach(att => {
     const dow = getDOW(att.date);
     const weekNum = getWeekOfMonth(att.date);
     att.entries.forEach(entry => {
-      if (!entry.userName || entry.substituteDay) return;
+      if (!entry.userName) return;
+      if (!usersByName[entry.userName]) {
+        const o = orphanAtt[entry.userName] || (orphanAtt[entry.userName] = { count: 0, first: att.date, last: att.date });
+        o.count++;
+        if (att.date < o.first) o.first = att.date;
+        if (att.date > o.last) o.last = att.date;
+        return;
+      }
+      if (entry.substituteDay) return;
       const asOf = registeredDaysAsOf(entry.userName, att.date);
       const asOfDays = asOf.days;
       if (asOfDays === null) return; // 最古の変更履歴より前で当時の曜日が不明 → 判定しない
@@ -2229,6 +2242,18 @@ function checkContradictions(data) {
           // 利用対象外週に来所 → 振替として扱い警告なし
         }
       }
+    });
+  });
+
+  Object.keys(orphanAtt).forEach(name => {
+    const o = orphanAtt[name];
+    issues.push({
+      type: 'warning',
+      fix: 'users',
+      fixType: 'merge_name',
+      userName: name,
+      message: `【確認】「${name}」さんは利用者一覧に無い名前です（当日入力 ${o.count}日分：${fmtDate(o.first)}〜${fmtDate(o.last)}）。`,
+      detail: '利用者の名前を直す前の記録が、以前の名前のまま残っています。今の名前を選んで「引き継ぐ」を押すと、当日入力・連絡ノート・カルテなどがその利用者の記録になり、この警告は消えます。'
     });
   });
 
@@ -7609,6 +7634,70 @@ function Karte({
 }
 
 /* ══ Contradiction Panel ════════════════════════════════════════════════════ */
+// 利用者一覧に無い名前の記録を、選んだ利用者へ引き継ぐ（矛盾チェック画面用）
+function nameSimilarity(a, b) {
+  const rest = [...b];
+  let common = 0;
+  [...a].forEach(ch => { const i = rest.indexOf(ch); if (i >= 0) { common++; rest.splice(i, 1); } });
+  return common / Math.max(a.length, b.length, 1);
+}
+function MergeNameFix({
+  name,
+  data,
+  setData
+}) {
+  const candidates = useMemo(() => {
+    const list = sortByKana(data.users).map(u => ({ u, score: nameSimilarity(name.replace(/\s/g, ''), u.name.replace(/\s/g, '')) }));
+    const best = list.reduce((m, x) => x.score > (m ? m.score : 0) ? x : m, null);
+    return { list, guess: best && best.score >= 0.5 ? best.u.id : '' };
+  }, [name, data.users]);
+  const [target, setTarget] = useState(candidates.guess);
+  const doMerge = () => {
+    const u = data.users.find(x => x.id === target);
+    if (!u) return;
+    if (!window.confirm(`「${name}」の記録（当日入力・連絡ノート・カルテなど）を、${u.name} さんの記録として引き継ぎますか？`)) return;
+    setData(p => {
+      const cur = p.users.find(x => x.id === u.id);
+      if (!cur) return p;
+      const p2 = {
+        ...p,
+        users: p.users.map(x => x.id === u.id ? { ...x, formerNames: [...new Set([...(x.formerNames || []), name])].filter(n => n !== x.name) } : x)
+      };
+      return renameUserInData(p2, [name], cur.name);
+    });
+    showToast(`「${name}」の記録を ${u.name} さんへ引き継ぎました`, 'ok');
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 4,
+      flexShrink: 0,
+      minWidth: 170
+    }
+  }, /*#__PURE__*/React.createElement("select", {
+    className: "form-select",
+    style: {
+      fontSize: 12,
+      padding: '4px 6px'
+    },
+    value: target,
+    onChange: e => setTarget(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "今の名前を選択"), candidates.list.map(({ u }) => /*#__PURE__*/React.createElement("option", {
+    key: u.id,
+    value: u.id
+  }, u.name))), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-gold btn-sm",
+    style: {
+      whiteSpace: 'nowrap',
+      fontSize: 11
+    },
+    disabled: !target,
+    onClick: doMerge
+  }, "🔗 引き継ぐ"));
+}
 function ContradictionPanel({
   data,
   setData,
@@ -7779,6 +7868,11 @@ function ContradictionPanel({
     showToast('カルテのリハビリを「なし」に修正しました', 'ok');
   };
   const renderIssueButtons = iss => {
+    if (iss.fixType === 'merge_name') return /*#__PURE__*/React.createElement(MergeNameFix, {
+      name: iss.userName,
+      data: data,
+      setData: setData
+    });
     const fixInfo = iss.fix ? FIX_LABELS[iss.fix] : null;
     const navBtn = fixInfo ? /*#__PURE__*/React.createElement("button", {
       className: "btn btn-ghost btn-sm",
@@ -7915,7 +8009,7 @@ function ContradictionPanel({
         fontSize: 11,
         opacity: .8
       }
-    }, iss.detail)), renderIssueButtons(iss), /*#__PURE__*/React.createElement("button", {
+    }, iss.detail)), renderIssueButtons(iss), iss.fixType !== 'merge_name' && /*#__PURE__*/React.createElement("button", {
       title: "この矛盾を自動修正して削除する",
       style: {
         background: 'none',
