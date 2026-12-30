@@ -777,7 +777,7 @@ const {
 
 /* ══ アップデート設定 ════════════════════════════════════════════════════════ */
 // ↓↓↓ デプロイ時にバージョンを更新し、GitHub Pages の URL を設定してください ↓↓↓
-const APP_VERSION = '2.20.1';
+const APP_VERSION = '2.21.0';
 const UPDATE_CHECK_URL = 'https://ar3217799-lgtm.github.io/serenova/version.json';
 const UPDATE_ORIGIN = 'https://ar3217799-lgtm.github.io';
 // ↑↑↑ 設定箇所ここまで ↑↑↑
@@ -1122,6 +1122,77 @@ function normalizeData(p) {
     recBaseDate: p.recBaseDate || '2026-04-27',
     templates: p.templates || [...TEMPLATES]
   };
+}
+/* ── 利用者の改名 ──
+   連絡ノート・カルテ・当日入力・来所記録・曜日マスタ・リハビリ時間割は、
+   利用者を「名前」で結びつけている。利用者マスタの名前だけを変えると、
+   過去の記録は旧名のまま残り、新しい名前で絞り込んだときに見えなくなる
+   （以前の版で「名前を直したら連絡ノートが消えた」原因）。
+   fromNames の名前で書かれた記録をすべて toName へ付け替える。変化が無ければ p をそのまま返す。 */
+function renameUserInData(p, fromNames, toName) {
+  const from = new Set((fromNames || []).filter(n => n && n !== toName));
+  if (!toName || !from.size) return p;
+  let changed = false;
+  const mark = (a, b) => { if (a !== b) changed = true; return b; };
+  const fixName = n => from.has(n) ? toName : n;
+  const fixNames = arr => {
+    if (!Array.isArray(arr) || !arr.some(n => from.has(n))) return arr;
+    const out = [];
+    arr.forEach(n => { const m = fixName(n); if (!out.includes(m)) out.push(m); });
+    return out;
+  };
+  // 名前で並ぶ一覧（当日入力・曜日マスタ）は、新しい名前が既にあればそちらを残す
+  const fixKeyed = arr => {
+    if (!Array.isArray(arr) || !arr.some(e => e && from.has(e.userName))) return arr;
+    const has = new Set(arr.filter(e => e && !from.has(e.userName)).map(e => e.userName));
+    const out = [];
+    arr.forEach(e => {
+      if (!e || !from.has(e.userName)) { out.push(e); return; }
+      if (has.has(toName)) return;
+      has.add(toName);
+      out.push({ ...e, userName: toName });
+    });
+    return out;
+  };
+  const byName = r => r && from.has(r.userName) ? { ...r, userName: toName } : r;
+  const mapArr = (arr, fn) => (arr || []).map(r => mark(r, fn(r)));
+  const contactNotes = mapArr(p.contactNotes, byName);
+  const karteRecords = mapArr(p.karteRecords, byName);
+  const dailyAttendance = mapArr(p.dailyAttendance, a => {
+    const e2 = fixKeyed(a && a.entries);
+    return e2 === (a && a.entries) ? a : { ...a, entries: e2 };
+  });
+  const visitRecords = mapArr(p.visitRecords, r => {
+    const u2 = fixNames(r && r.users);
+    return u2 === (r && r.users) ? r : { ...r, users: u2 };
+  });
+  const dayMasters = { ...(p.dayMasters || {}) };
+  Object.keys(dayMasters).forEach(d => { dayMasters[d] = mark(dayMasters[d], fixKeyed(dayMasters[d])); });
+  const rehabSchedule = { ...(p.rehabSchedule || {}) };
+  Object.keys(rehabSchedule).forEach(d => {
+    const slots = rehabSchedule[d];
+    if (!Array.isArray(slots)) return;
+    rehabSchedule[d] = mark(slots, slots.some(s => s && Array.isArray(s.users) && s.users.some(n => from.has(n)))
+      ? slots.map(s => { const u2 = fixNames(s && s.users); return u2 === (s && s.users) ? s : { ...s, users: u2 }; })
+      : slots);
+  });
+  if (!changed) return p;
+  return { ...p, contactNotes, karteRecords, dailyAttendance, visitRecords, dayMasters, rehabSchedule };
+}
+// 利用者マスタに無い名前で書かれた記録（改名前の旧名・削除した利用者など）を名前ごとに数える
+function orphanNameCounts(d) {
+  const current = new Set((d.users || []).map(u => u.name));
+  const counts = {};
+  const add = (n, k) => {
+    if (!n || current.has(n)) return;
+    const c = counts[n] || (counts[n] = { notes: 0, karte: 0, other: 0 });
+    c[k]++;
+  };
+  (d.contactNotes || []).forEach(n => add(n.userName, 'notes'));
+  (d.karteRecords || []).forEach(r => add(r.userName, 'karte'));
+  (d.dailyAttendance || []).forEach(a => (a.entries || []).forEach(e => add(e.userName, 'other')));
+  Object.values(d.dayMasters || {}).forEach(arr => (arr || []).forEach(e => add(e.userName, 'other')));
+  return counts;
 }
 // サーバーから取得したデータを、無条件にローカルへ丸ごと上書きすると、
 // 「保存したつもりが実はまだサーバーに届いていなかった」項目（保存の
@@ -3453,21 +3524,57 @@ function UserForm({
     ...p,
     dayHistory: (p.dayHistory || []).filter(h => h.id !== id)
   }));
+  // 利用者マスタに無い名前の記録（改名前の旧名など）。編集画面から引き継げるようにする
+  const orphans = useMemo(() => orphanNameCounts(data), [data.users, data.contactNotes, data.karteRecords, data.dailyAttendance, data.dayMasters]);
+  const orphanNames = useMemo(() => Object.keys(orphans).sort((a, b) => jaCompare(a, b)), [orphans]);
+  const [mergeFrom, setMergeFrom] = useState('');
+  const mergeOldName = () => {
+    if (!init || !mergeFrom) return;
+    const c = orphans[mergeFrom] || { notes: 0, karte: 0 };
+    if (!window.confirm(`「${mergeFrom}」の記録（連絡ノート${c.notes}件・カルテ${c.karte}件など）を、${init.name} さんの記録として引き継ぎますか？`)) return;
+    const from = mergeFrom;
+    setData(p => {
+      const cur = p.users.find(u => u.id === init.id);
+      if (!cur) return p;
+      const p2 = {
+        ...p,
+        users: p.users.map(u => u.id === init.id ? { ...u, formerNames: [...new Set([...(u.formerNames || []), from])].filter(n => n !== u.name) } : u)
+      };
+      return renameUserInData(p2, [from], cur.name);
+    });
+    setF(p => ({ ...p, formerNames: [...new Set([...(p.formerNames || []), from])] }));
+    setMergeFrom('');
+    if (typeof showToast === 'function') showToast(`「${from}」の記録を引き継ぎました`);
+  };
   const save = () => {
     if (!f.name.trim()) return;
     const userName = f.name.trim();
-    const oldName = init?.name; // 改名時、旧名で登録済みの曜日マスタを追跡するため
+    const oldName = init?.name;
+    // 同じ名前の利用者が別にいると、記録がどちらのものか区別できなくなる
+    if (data.users.some(u => u.name === userName && (!init || u.id !== init.id))) {
+      alert(`「${userName}」という利用者は既に登録されています。別の名前にしてください。`);
+      return;
+    }
     // 入院中の連絡ノートは、保存後にApp側のuseEffectが利用予定日ごとに
     // 自動で積み増す（ここでは何もしない。退院日が入るまで日付が経つほど増える）
     if (init) {
-      setData(p => ({
-        ...p,
-        users: p.users.map(u => u.id === init.id ? {
-          ...u,
-          ...f,
-          name: userName
-        } : u)
-      }));
+      const renamed = oldName && oldName !== userName;
+      setData(p => {
+        const cur = p.users.find(u => u.id === init.id);
+        // 旧名を覚えておく（他のPCが旧名のまま書いた記録も、後から自動で付け替えるため）
+        const formerNames = [...new Set([...(cur?.formerNames || []), ...(f.formerNames || []), ...(renamed ? [oldName] : [])])].filter(n => n && n !== userName);
+        const p2 = {
+          ...p,
+          users: p.users.map(u => u.id === init.id ? {
+            ...u,
+            ...f,
+            name: userName,
+            formerNames
+          } : u)
+        };
+        // 連絡ノート・カルテなど、旧名で書かれた記録をすべて新しい名前へ付け替える
+        return renamed ? renameUserInData(p2, [oldName], userName) : p2;
+      });
     } else {
       setData(p => ({
         ...p,
@@ -3485,8 +3592,8 @@ function UserForm({
       };
       DAYS.forEach(d => {
         const cur = dm[d] || [];
-        const matchName = oldName || userName;
-        const idx = cur.findIndex(e => e.userName === matchName);
+        // 改名時は直前の setData で曜日マスタも新しい名前へ付け替え済み
+        const idx = cur.findIndex(e => e.userName === userName || (oldName && e.userName === oldName));
         if (svc.useDays.includes(d)) {
           const merged = {
             ...(idx >= 0 ? cur[idx] : {}),
@@ -3549,7 +3656,51 @@ function UserForm({
     value: f.kana || '',
     onChange: e => setF(p => ({...p, kana: e.target.value, kanaManual: true})),
     placeholder: "五十音順の並びに使われます（読みが違う場合はここで修正）"
-  })), /*#__PURE__*/React.createElement("div", {
+  })), init && orphanNames.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "form-group",
+    style: {
+      gridColumn: '1/-1',
+      background: '#fff8e1',
+      border: '1px solid #f0c36d',
+      borderRadius: 8,
+      padding: '10px 12px'
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "form-label"
+  }, "以前の名前の記録を引き継ぐ"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: '#6b5a2e',
+      marginBottom: 6
+    }
+  }, "名前を直す前に書いた連絡ノートやカルテがこの利用者に表示されない場合は、以前の名前を選んで「引き継ぐ」を押してください。その名前の記録がすべてこの利用者の記録になります。"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      gap: 8,
+      alignItems: 'center',
+      flexWrap: 'wrap'
+    }
+  }, /*#__PURE__*/React.createElement("select", {
+    className: "form-select",
+    style: {
+      flex: '1 1 260px'
+    },
+    value: mergeFrom,
+    onChange: e => setMergeFrom(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "以前の名前を選択"), orphanNames.map(n => {
+    const c = orphans[n];
+    return /*#__PURE__*/React.createElement("option", {
+      key: n,
+      value: n
+    }, `${n}（連絡ノート${c.notes}件・カルテ${c.karte}件）`);
+  })), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-gold",
+    disabled: !mergeFrom,
+    onClick: mergeOldName
+  }, "引き継ぐ"))),/*#__PURE__*/React.createElement("div", {
     className: "form-group",
     style: {
       gridColumn: '1/-1'
@@ -5398,9 +5549,26 @@ function ContactNotes({
     return att && att.entries.some(e => e.userName === n.userName);
   }).map(n => n.id));
   const reportNotes = reportUser ? data.contactNotes.filter(n => n.userName === reportUser) : [];
+  // 利用者マスタに無い名前の連絡ノート（名前を直す前の旧名など）も、絞り込みで探せるようにする
+  const orphanNoteNames = useMemo(() => {
+    const current = new Set(data.users.map(u => u.name));
+    const c = {};
+    data.contactNotes.forEach(n => { if (n.userName && !current.has(n.userName)) c[n.userName] = (c[n.userName] || 0) + 1; });
+    return Object.keys(c).sort((a, b) => jaCompare(a, b)).map(n => ({ name: n, count: c[n] }));
+  }, [data.users, data.contactNotes]);
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "page-title"
-  }, /*#__PURE__*/React.createElement("span", null, "📋"), "連絡ノート"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("span", null, "📋"), "連絡ノート"), orphanNoteNames.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: '#fff8e1',
+      border: '1px solid #f0c36d',
+      borderRadius: 8,
+      padding: '8px 12px',
+      marginBottom: 10,
+      fontSize: 13,
+      color: '#6b5a2e'
+    }
+  }, "利用者一覧に無い名前の連絡ノートがあります：", orphanNoteNames.map(o => `${o.name}（${o.count}件）`).join('、'), "。利用者の名前を直した場合は、「利用者・スタッフ」でその利用者の「編集」を開き、「以前の名前の記録を引き継ぐ」で引き継げます。"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: 'flex',
       gap: 8,
@@ -5420,7 +5588,10 @@ function ContactNotes({
   }, "全利用者"), sortByKana(data.users).map(u => /*#__PURE__*/React.createElement("option", {
     key: u.id,
     value: u.name
-  }, u.name))), /*#__PURE__*/React.createElement("select", {
+  }, u.name)), orphanNoteNames.map(o => /*#__PURE__*/React.createElement("option", {
+    key: 'orphan:' + o.name,
+    value: o.name
+  }, `${o.name}（一覧に無い名前）`))), /*#__PURE__*/React.createElement("select", {
     className: "form-select",
     style: {
       width: 120
@@ -8357,6 +8528,23 @@ function App() {
   // 開くたびに追いつく）。ただし利用終了（利用中止）していれば、その日
   // 以降は入院中・長期休みかどうかに関わらず何も記録しない（生成を
   // 止めるだけでなく、利用終了より前に誤って生成済みのものがあれば削除する）。
+  // 改名した利用者の旧名のまま書かれた記録（改名と同じ頃に他のPCで書かれた連絡ノート等）を、
+  // 新しい名前へ付け替える。旧名が今の利用者の名前と同じ・複数の利用者の旧名になっている
+  // 場合は、どの人の記録か決められないので触らない。
+  useEffect(() => {
+    const current = new Set(data.users.map(u => u.name));
+    const owner = {};
+    data.users.forEach(u => (u.formerNames || []).forEach(n => {
+      if (!n || current.has(n)) return;
+      owner[n] = owner[n] === undefined ? u.name : null;
+    }));
+    const names = Object.keys(owner).filter(n => owner[n]);
+    if (!names.length) return;
+    const counts = orphanNameCounts(data);
+    const todo = names.filter(n => counts[n]);
+    if (!todo.length) return;
+    setData(p => todo.reduce((acc, n) => renameUserInData(acc, [n], owner[n]), p));
+  }, [data]);
   const AUTO_HOSPITAL_DETAIL = '入院中のためお休みです';
   useEffect(() => {
     const discontinuedMap = Object.fromEntries(
